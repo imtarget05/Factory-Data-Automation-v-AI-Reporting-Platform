@@ -440,8 +440,12 @@ Implementation commit: `7b09609`. Raw local command and result:
 
 ```text
 python3 -m pytest -q tests/test_versioned_corrections.py
-4 passed in 2.13s
+5 passed in 2.49s
 ```
+
+The additional test loads a synthetic `production.csv` through
+`load_and_clean_all`, verifies the latest correction is selected, checks the
+raw file bytes remain unchanged, and confirms source SHA-256 provenance.
 
 See `docs/CASE_STUDY.md`, `docs/INTERVIEW.md`, and `docs/HANDOFF.md`.
 

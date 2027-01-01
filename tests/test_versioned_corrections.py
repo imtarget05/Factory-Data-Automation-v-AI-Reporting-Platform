@@ -8,6 +8,7 @@ import pytest
 
 from app.etl.corrections import reconcile_versioned_events
 from app.etl.kpi_engine import calculate_daily_production
+from app.etl.pipeline import load_and_clean_all
 
 
 def _rows(batch: int) -> list[dict]:
@@ -98,6 +99,33 @@ def test_canonical_rows_follow_corrected_event_time_not_import_order():
     resolved, violations = reconcile_versioned_events(pd.DataFrame(rows))
     assert violations == []
     assert resolved["Event_ID"].tolist() == ["earlier", "later"]
+
+
+def test_pipeline_replays_one_raw_file_to_the_latest_correction_without_mutating_it(tmp_path):
+    raw_path = tmp_path / "production.csv"
+    raw_path.write_text(
+        "\n".join([
+            "Event_ID,Correction_Version,Event_Time,Date,Line,Shift,Product,Machine_ID,"
+            "Worker_ID,Target_Qty,Actual_Qty,Good_Qty,Reject_Qty,Cycle_Time_sec,Created_At",
+            "event-1,1,2026-01-01T08:00:00Z,2026-01-01,L1,Morning,P1,M1,W1,"
+            "100,70,68,2,30,2026-01-01T08:01:00Z",
+            "event-1,2,2026-01-01T09:00:00Z,2026-01-01,L1,Morning,P1,M1,W1,"
+            "100,75,73,2,30,2026-01-01T09:01:00Z",
+        ]),
+        encoding="utf-8",
+    )
+    before = raw_path.read_bytes()
+    datasets = load_and_clean_all(str(tmp_path))
+    after = raw_path.read_bytes()
+
+    assert after == before
+    assert set(datasets) == {"production"}
+    resolved = datasets["production"]
+    assert len(resolved) == 1
+    assert resolved.iloc[0]["Event_ID"] == "event-1"
+    assert resolved.iloc[0]["Correction_Version"] == 2
+    assert resolved.iloc[0]["Actual_Qty"] == 75
+    assert resolved.iloc[0]["_source_sha256"] == hashlib.sha256(before).hexdigest()
 
 
 def test_zero_denominators_are_reported_as_not_available():
