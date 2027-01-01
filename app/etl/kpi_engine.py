@@ -10,6 +10,14 @@ from app.utils.logging_config import get_logger, log_event
 logger = get_logger("kpi", "kpi_engine")
 
 
+def _safe_percent(numerator: pd.Series, denominator: pd.Series, decimals: int = 2) -> pd.Series:
+    return (numerator.div(denominator.where(denominator.ne(0))) * 100).round(decimals)
+
+
+def _safe_ratio(numerator: pd.Series, denominator: pd.Series, decimals: int) -> pd.Series:
+    return numerator.div(denominator.where(denominator.ne(0))).round(decimals)
+
+
 def calculate_daily_production(prod_df: pd.DataFrame) -> pd.DataFrame:
     """Calculate daily production KPIs."""
     if prod_df is None or prod_df.empty:
@@ -28,13 +36,9 @@ def calculate_daily_production(prod_df: pd.DataFrame) -> pd.DataFrame:
         .reset_index()
     )
 
-    daily["Achievement_Rate_pct"] = round(
-        (daily["Total_Actual"] / daily["Total_Target"].replace(0, 1)) * 100, 2
-    )
-    daily["Reject_Rate_pct"] = round(
-        (daily["Total_Reject"] / daily["Total_Actual"].replace(0, 1)) * 100, 2
-    )
-    daily["Yield_pct"] = round((daily["Total_Good"] / daily["Total_Actual"].replace(0, 1)) * 100, 2)
+    daily["Achievement_Rate_pct"] = _safe_percent(daily["Total_Actual"], daily["Total_Target"])
+    daily["Reject_Rate_pct"] = _safe_percent(daily["Total_Reject"], daily["Total_Actual"])
+    daily["Yield_pct"] = _safe_percent(daily["Total_Good"], daily["Total_Actual"])
     daily["Date"] = pd.to_datetime(daily["Date"])
 
     return daily.sort_values("Date")
@@ -62,12 +66,8 @@ def calculate_weekly_production(prod_df: pd.DataFrame) -> pd.DataFrame:
         .reset_index()
     )
 
-    weekly["Achievement_Rate_pct"] = round(
-        (weekly["Total_Actual"] / weekly["Total_Target"].replace(0, 1)) * 100, 2
-    )
-    weekly["Reject_Rate_pct"] = round(
-        (weekly["Total_Reject"] / weekly["Total_Actual"].replace(0, 1)) * 100, 2
-    )
+    weekly["Achievement_Rate_pct"] = _safe_percent(weekly["Total_Actual"], weekly["Total_Target"])
+    weekly["Reject_Rate_pct"] = _safe_percent(weekly["Total_Reject"], weekly["Total_Actual"])
 
     return weekly
 
@@ -94,12 +94,8 @@ def calculate_monthly_production(prod_df: pd.DataFrame) -> pd.DataFrame:
         .reset_index()
     )
 
-    monthly["Achievement_Rate_pct"] = round(
-        (monthly["Total_Actual"] / monthly["Total_Target"].replace(0, 1)) * 100, 2
-    )
-    monthly["Reject_Rate_pct"] = round(
-        (monthly["Total_Reject"] / monthly["Total_Actual"].replace(0, 1)) * 100, 2
-    )
+    monthly["Achievement_Rate_pct"] = _safe_percent(monthly["Total_Actual"], monthly["Total_Target"])
+    monthly["Reject_Rate_pct"] = _safe_percent(monthly["Total_Reject"], monthly["Total_Actual"])
 
     return monthly
 
@@ -121,13 +117,9 @@ def calculate_oee(prod_df: pd.DataFrame, mach_df: pd.DataFrame) -> pd.DataFrame:
         .agg(Total_Time=("Downtime_min", "count"), Downtime_Total=("Downtime_min", "sum"))
         .reset_index()
     )
-    availability["Availability_pct"] = round(
-        (
-            (availability["Total_Time"] * 10 - availability["Downtime_Total"])
-            / (availability["Total_Time"] * 10).replace(0, 1)
-        )
-        * 100,
-        2,
+    availability["Availability_pct"] = _safe_percent(
+        availability["Total_Time"] * 10 - availability["Downtime_Total"],
+        availability["Total_Time"] * 10,
     )
 
     # Performance from production
@@ -139,8 +131,8 @@ def calculate_oee(prod_df: pd.DataFrame, mach_df: pd.DataFrame) -> pd.DataFrame:
         .agg(Total_Actual=("Actual_Qty", "sum"), Total_Target=("Target_Qty", "sum"))
         .reset_index()
     )
-    performance["Performance_pct"] = round(
-        (performance["Total_Actual"] / performance["Total_Target"].replace(0, 1)) * 100, 2
+    performance["Performance_pct"] = _safe_percent(
+        performance["Total_Actual"], performance["Total_Target"]
     )
 
     # Quality
@@ -149,9 +141,7 @@ def calculate_oee(prod_df: pd.DataFrame, mach_df: pd.DataFrame) -> pd.DataFrame:
         .agg(Total_Good=("Good_Qty", "sum"), Total_Actual=("Actual_Qty", "sum"))
         .reset_index()
     )
-    quality["Quality_pct"] = round(
-        (quality["Total_Good"] / quality["Total_Actual"].replace(0, 1)) * 100, 2
-    )
+    quality["Quality_pct"] = _safe_percent(quality["Total_Good"], quality["Total_Actual"])
 
     # Merge
     oee_df = availability.merge(performance[["Date", "Performance_pct"]], on="Date", how="outer")
@@ -194,9 +184,7 @@ def calculate_machine_utilization(mach_df: pd.DataFrame) -> pd.DataFrame:
     util["Total_Readings"] = (
         util["Running_Count"] + util["Idle_Count"] + util["Maint_Count"] + util["Failure_Count"]
     )
-    util["Utilization_pct"] = round(
-        (util["Running_Count"] / util["Total_Readings"].replace(0, 1)) * 100, 2
-    )
+    util["Utilization_pct"] = _safe_percent(util["Running_Count"], util["Total_Readings"])
 
     return util.sort_values(["Date", "Machine_ID"])
 
@@ -220,11 +208,11 @@ def calculate_worker_productivity(work_df: pd.DataFrame) -> pd.DataFrame:
         .reset_index()
     )
 
-    productivity["Units_per_Hour"] = round(
-        productivity["Units_Produced"] / productivity["Hours_Worked"].replace(0, 1), 1
+    productivity["Units_per_Hour"] = _safe_ratio(
+        productivity["Units_Produced"], productivity["Hours_Worked"], 1
     )
-    productivity["Defect_Rate_pct"] = round(
-        (productivity["Defects_Caused"] / productivity["Units_Produced"].replace(0, 1)) * 100, 2
+    productivity["Defect_Rate_pct"] = _safe_percent(
+        productivity["Defects_Caused"], productivity["Units_Produced"]
     )
 
     return productivity.sort_values(["Date", "Worker_ID"])
@@ -283,8 +271,8 @@ def calculate_defect_analysis(qual_df: pd.DataFrame) -> dict:
         )
         .reset_index()
     )
-    defect_by_type["Defect_Rate_pct"] = round(
-        (defect_by_type["Total_Defects"] / defect_by_type["Total_Inspected"].replace(0, 1)) * 100, 2
+    defect_by_type["Defect_Rate_pct"] = _safe_percent(
+        defect_by_type["Total_Defects"], defect_by_type["Total_Inspected"]
     )
 
     # By severity
@@ -300,8 +288,8 @@ def calculate_defect_analysis(qual_df: pd.DataFrame) -> dict:
         .agg(Total_Defects=("Defect_Count", "sum"), Total_Inspected=("Inspected_Qty", "sum"))
         .reset_index()
     )
-    daily_defect["Defect_Rate_pct"] = round(
-        (daily_defect["Total_Defects"] / daily_defect["Total_Inspected"].replace(0, 1)) * 100, 2
+    daily_defect["Defect_Rate_pct"] = _safe_percent(
+        daily_defect["Total_Defects"], daily_defect["Total_Inspected"]
     )
 
     return {

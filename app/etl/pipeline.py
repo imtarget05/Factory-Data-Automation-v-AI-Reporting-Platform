@@ -4,6 +4,7 @@ Auto-detects and loads CSV/Excel files from raw data directory.
 """
 
 import glob
+import hashlib
 import logging
 import os
 from datetime import datetime
@@ -12,7 +13,8 @@ from typing import Optional
 import pandas as pd
 
 from app.data_contracts.schemas import DATASET_MODELS
-from app.etl.quarantine import reset_run_quarantine
+from app.etl.corrections import reconcile_versioned_events
+from app.etl.quarantine import reset_run_quarantine, write_quarantine
 from app.utils.config import DATA_PROCESSED_DIR, DATA_RAW_DIR
 from app.utils.logging_config import get_logger, log_event
 
@@ -188,6 +190,8 @@ def clean_dataframe(df: pd.DataFrame, dataset_name: str) -> pd.DataFrame:
     # No second dedup after clipping on purpose: two distinct rows that clip to
     # the same values stay distinct records. Double-counting dirty rows is the
     # caller's choice to quarantine (see apply_contract_gate), not the cleaner's.
+    if df.attrs.get("versioned_event_rows"):
+        df["_source_sha256"] = df.attrs["source_sha256"]
     log_event(logger, "data_cleaned", component="etl", dataset=dataset_name, rows=len(df))
     return df
 
@@ -224,6 +228,19 @@ def load_and_clean_all(directory: Optional[str] = None) -> dict[str, pd.DataFram
         )
         df = load_file(filepath)
         if df is not None:
+            source_digest = hashlib.sha256()
+            with open(filepath, "rb") as raw_file:
+                for chunk in iter(lambda: raw_file.read(1024 * 1024), b""):
+                    source_digest.update(chunk)
+            source_sha256 = source_digest.hexdigest()
+            df.attrs["source_sha256"] = source_sha256
+            df, correction_violations = reconcile_versioned_events(df)
+            if correction_violations:
+                write_quarantine(
+                    correction_violations,
+                    dataset=dataset_name,
+                    source_file=filepath,
+                )
             # Validate against the Phase-2 contracts BEFORE cleaning. The contract
             # is "contracts REJECT, cleaning FILLS": a row that violates a
             # hard rule (negative qty, future date, reject > actual) is written
