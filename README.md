@@ -429,6 +429,22 @@ FACTORY_NAME=Smart Factory Alpha
 
 ## 🧪 Test Results | Kết Quả Kiểm Thử
 
+### S10 replayable corrections
+
+Branch `s10/replayable-kpi-corrections` adds versioned event reconciliation,
+raw-file SHA-256 provenance, deterministic latest-correction selection,
+quarantine of invalid/conflicting corrections, and zero-denominator `NaN`
+for production ratios.
+
+Implementation commit: `7b09609`. Raw local command and result:
+
+```text
+python3 -m pytest -q tests/test_versioned_corrections.py
+4 passed in 2.13s
+```
+
+See `docs/CASE_STUDY.md`, `docs/INTERVIEW.md`, and `docs/HANDOFF.md`.
+
 ```
 290 passed, 5 skipped, 4 xfailed
 ```
