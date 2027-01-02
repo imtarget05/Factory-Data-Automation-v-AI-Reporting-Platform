@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import csv
 import hashlib
 import random
 
 import pandas as pd
 import pytest
 
+from app.etl import pipeline
 from app.etl.corrections import reconcile_versioned_events
 from app.etl.kpi_engine import calculate_daily_production
 from app.etl.pipeline import load_and_clean_all
@@ -101,6 +103,30 @@ def test_canonical_rows_follow_corrected_event_time_not_import_order():
     assert resolved["Event_ID"].tolist() == ["earlier", "later"]
 
 
+def test_replay_with_mismatched_revision_uses_latest_version_not_import_order():
+    original = _rows(4)[0]
+    corrected = {
+        **original,
+        "Correction_Version": 2,
+        "Actual_Qty": original["Actual_Qty"] + 5,
+        "Good_Qty": original["Good_Qty"] + 5,
+    }
+    stale_replay = {
+        **original,
+        "Correction_Version": 1,
+        "Actual_Qty": original["Actual_Qty"] - 10,
+    }
+
+    resolved, violations = reconcile_versioned_events(
+        pd.DataFrame([corrected, stale_replay])
+    )
+
+    assert violations == []
+    assert resolved["Event_ID"].tolist() == [original["Event_ID"]]
+    assert resolved.iloc[0]["Correction_Version"] == 2
+    assert resolved.iloc[0]["Actual_Qty"] == corrected["Actual_Qty"]
+
+
 def test_pipeline_replays_one_raw_file_to_the_latest_correction_without_mutating_it(tmp_path):
     raw_path = tmp_path / "production.csv"
     raw_path.write_text(
@@ -126,6 +152,48 @@ def test_pipeline_replays_one_raw_file_to_the_latest_correction_without_mutating
     assert resolved.iloc[0]["Correction_Version"] == 2
     assert resolved.iloc[0]["Actual_Qty"] == 75
     assert resolved.iloc[0]["_source_sha256"] == hashlib.sha256(before).hexdigest()
+
+
+def test_pipeline_quarantines_malformed_csv_record_and_keeps_valid_rows(tmp_path, monkeypatch):
+    raw_path = tmp_path / "production_shift.csv"
+    raw_path.write_text(
+        "\n".join([
+            "Event_ID,Correction_Version,Event_Time,Date,Line,Shift,Product,Machine_ID,"
+            "Worker_ID,Target_Qty,Actual_Qty,Good_Qty,Reject_Qty,Cycle_Time_sec,Created_At",
+            "event-good,1,2026-01-01T08:00:00Z,2026-01-01,L1,Morning,P1,M1,W1,"
+            "100,70,68,2,30,2026-01-01T08:01:00Z",
+            "",
+            "event-bad,1,2026-01-01T08:00:00Z,2026-01-01,L1,Morning,P1,M1,W2,"
+            "100,70,68,2,30,2026-01-01T08:01:00Z,unexpected-column",
+        ]),
+        encoding="utf-8",
+    )
+    before = raw_path.read_bytes()
+    quarantine_path = tmp_path / "quarantine.csv"
+    write_quarantine = pipeline.write_quarantine
+
+    def write_to_test_quarantine(violations, dataset, source_file="", **kwargs):
+        return write_quarantine(
+            violations,
+            dataset=dataset,
+            source_file=source_file,
+            path=str(quarantine_path),
+        )
+
+    monkeypatch.setattr(pipeline, "write_quarantine", write_to_test_quarantine)
+
+    datasets = load_and_clean_all(str(tmp_path))
+
+    assert raw_path.read_bytes() == before
+    assert datasets["production"]["Event_ID"].tolist() == ["event-good"]
+    with quarantine_path.open(newline="", encoding="utf-8") as stream:
+        rejected = list(csv.DictReader(stream))
+    assert len(rejected) == 1
+    assert rejected[0]["dataset"] == "production"
+    assert rejected[0]["source_file"] == "production_shift.csv"
+    assert rejected[0]["row_index"] == "1"
+    assert rejected[0]["field"] == "__csv_record__"
+    assert rejected[0]["rule"] == "field_count_mismatch:expected=15,actual=16"
 
 
 def test_zero_denominators_are_reported_as_not_available():

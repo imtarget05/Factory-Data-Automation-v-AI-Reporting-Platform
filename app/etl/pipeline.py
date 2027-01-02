@@ -3,8 +3,10 @@ ETL Pipeline: Data Import, Cleaning, and Validation.
 Auto-detects and loads CSV/Excel files from raw data directory.
 """
 
+import csv
 import glob
 import hashlib
+import io
 import logging
 import os
 from datetime import datetime
@@ -98,13 +100,61 @@ def discover_files(directory: Optional[str] = None) -> dict[str, str]:
     return files
 
 
-def load_file(filepath: str) -> Optional[pd.DataFrame]:
+def load_file(filepath: str, dataset_name: Optional[str] = None) -> Optional[pd.DataFrame]:
     """Load a single file (CSV or Excel) into DataFrame."""
     ext = os.path.splitext(filepath)[1].lower()
 
     try:
         if ext == ".csv":
-            return pd.read_csv(filepath)
+            try:
+                return pd.read_csv(filepath)
+            except pd.errors.ParserError:
+                with open(filepath, newline="", encoding="utf-8-sig") as source:
+                    records = csv.reader(source, strict=True)
+                    header = next(records, None)
+                    if header is None:
+                        raise
+
+                    valid_rows = []
+                    violations = []
+                    row_index = 0
+                    for row in records:
+                        if not row:
+                            continue
+                        if len(row) != len(header):
+                            violations.append(
+                                {
+                                    "row_index": row_index,
+                                    "field": "__csv_record__",
+                                    "value": repr(row),
+                                    "rule": (
+                                        f"field_count_mismatch:expected={len(header)},"
+                                        f"actual={len(row)}"
+                                    ),
+                                }
+                            )
+                        else:
+                            valid_rows.append(row)
+                        row_index += 1
+
+                if not violations:
+                    raise
+
+                recovered_csv = io.StringIO()
+                writer = csv.writer(recovered_csv)
+                writer.writerow(header)
+                writer.writerows(valid_rows)
+                recovered_csv.seek(0)
+                recovered = pd.read_csv(recovered_csv)
+
+                written = write_quarantine(
+                    violations,
+                    dataset=dataset_name or os.path.splitext(os.path.basename(filepath))[0],
+                    source_file=filepath,
+                )
+                if written != len(violations):
+                    raise OSError("could not quarantine all malformed CSV records")
+                return recovered
         elif ext == ".xlsx":
             return pd.read_excel(filepath, engine="openpyxl")
         elif ext == ".xls":
@@ -226,7 +276,7 @@ def load_and_clean_all(directory: Optional[str] = None) -> dict[str, pd.DataFram
             dataset=dataset_name,
             file=os.path.basename(filepath),
         )
-        df = load_file(filepath)
+        df = load_file(filepath, dataset_name)
         if df is not None:
             source_digest = hashlib.sha256()
             with open(filepath, "rb") as raw_file:
