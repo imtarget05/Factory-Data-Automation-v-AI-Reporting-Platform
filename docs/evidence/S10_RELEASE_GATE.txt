@@ -34,3 +34,166 @@ $ python3 -m venv .venv
 $ source .venv/bin/activate
 $ python -m pip install -r requirements.txt pytest
 $ python -m pytest -q tests/test_versioned_corrections.py
+
+Local-only dependency audit map (reviewed 2027-01-02):
+Current source HEAD: 93e3f781a39e27052ecdbf154ad2ba3df3532096
+No Python dependency lockfile is tracked; requirements.txt contains open
+lower bounds, so the exact 56-package pip-audit resolution cannot be
+recreated from committed dependency pins. The recorded runtime audit found
+one advisory: Pillow 13.0.0 / CVE-2026-137940, no fix version reported.
+Pillow is not declared directly, so the finding is transitive/runtime rather
+than a dev-only dependency. The current local interpreter also reports
+Pillow 13.0.0 and reportlab 5.1.0 requiring pillow>=9.0.0; this is a local
+metadata path, not proof of the prior resolver's complete dependency tree.
+reportlab is present in requirements.txt, requirements.api.txt and
+docker/requirements.factory.txt, so narrowing the API environment alone
+does not remove this path. The root requirements also include Streamlit;
+the exact additional Pillow parent path was not available locally.
+
+Remediation proposal only; no dependency changes were made:
+- Keep the finding blocked until Pillow publishes a fixed version for this
+  advisory. Do not guess a version, downgrade to an unverified release, or
+  add a pin that the audit says is still vulnerable.
+- Once a fixed version is confirmed, pin/lock that version in the relevant
+  runtime dependency set and validate it against reportlab and the image
+  handling paths. First add a reproducible Python lock/constraints artifact
+  in a separately approved dependency change; current floating requirements
+  are insufficient to attest exact direct/transitive resolution.
+- The previous `pip_audit -r requirements.txt` scope did not audit the
+  separate llm-gateway requirements-dev.txt or the pytest test dependency.
+- Focused post-change checks: `python3 -m pytest -q
+  tests/test_versioned_corrections.py`; in a pre-existing isolated
+  environment, `python3 -m pip check` and a small reportlab/Pillow import
+  smoke. Do not use the shared interpreter's unrelated pip conflicts as a
+  clean-environment result.
+
+Sanitized evidence and caveats:
+- No tests or pip audit were rerun for this mapping; prior synthetic tests
+  used temporary CSV files and verified byte preservation/correction
+  replay. No production data was accessed.
+- Latest S10 gate run 53173654393 succeeded at the current source HEAD.
+
+S10 targeted malformed-CSV/quarantine regression (local, 2027-01-02):
+Source HEAD before local edits: 93e3f781a39e27052ecdbf154ad2ba3df3532096
+Test: tests/test_versioned_corrections.py::
+test_pipeline_quarantines_malformed_csv_record_and_keeps_valid_rows
+
+RED, before pipeline change:
+$ python3 -m pytest -q tests/test_versioned_corrections.py -k malformed_csv_record
+1 failed, 5 deselected; pandas rejected the whole file (15 fields expected,
+16 seen), so the valid production record was lost and no quarantine row was
+written.
+
+GREEN, after pipeline change:
+$ python3 -m pytest -q tests/test_versioned_corrections.py
+6 passed in 2.25s
+
+The regression writes a synthetic `production_shift.csv` with one good row,
+a blank line, and one excess-field record. It verifies the good row survives,
+exactly one malformed record is quarantined at logical record index 1 under
+the inferred `production` dataset with source basename and field-count reason,
+and the original source bytes are unchanged.
+The test redirects the quarantine writer to pytest's temporary directory;
+no repository data, live service, production input, or external API is used.
+
+Implementation diff: app/etl/pipeline.py adds strict CSV record recovery on
+pandas ParserError, retains valid rows for normal pandas type inference, and
+fails the load if malformed rows cannot all be written to quarantine.
+Test diff adds the deterministic pipeline regression above.
+Current modified-file SHA-256:
+app/etl/pipeline.py
+665996a1ff67bcfc04b927f8a92e76b984e151701e8263895b8f4a102ea2da12
+tests/test_versioned_corrections.py
+31cd9a80ff75a843a1d594abb39645a2e76076a3fa834da06d71d30288b2742b
+
+Scope limitation: this recovers CSV records with a mismatched field count
+when pandas raises ParserError. Other syntax/encoding failures remain
+fail-closed at whole-file load and are not row-recovered by this change.
+
+S10 mismatched-revision replay regression (local, 2027-01-02):
+Test:
+tests/test_versioned_corrections.py::
+test_replay_with_mismatched_revision_uses_latest_version_not_import_order
+
+Raw command/result:
+$ python3 -m pytest -q tests/test_versioned_corrections.py -k mismatched_revision
+.                                                                        [100%]
+1 passed, 6 deselected in 1.30s
+
+The synthetic replay places a stale Correction_Version=1 record after a
+Correction_Version=2 record for the same Event_ID. It verifies reconciliation
+keeps the corrected revision and corrected KPI values regardless of import
+order and reports no violation. The test uses only an in-memory pandas frame;
+no raw file, live worker, external service, or production data is used.
+
+This closes the focused replay regression gap against the reconciliation
+contract; it does not prove live durable-worker integration or replay across
+an external artifact store. The test was not rerun after this evidence
+addition.
+
+Current test-file SHA-256:
+tests/test_versioned_corrections.py
+4fa94bc66b1d6a0d56efaba17934827acea06cca7ef3100902af0fd7c4d0bc41
+
+S10 complete focused closeout (local, 2027-01-02):
+HEAD: 93e3f781a39e27052ecdbf154ad2ba3df3532096
+Branch: s10/replayable-kpi-corrections
+
+Raw command:
+$ python3 -m pytest -q tests/test_versioned_corrections.py
+
+Sanitized raw log SHA-256:
+6444f250a514bfa55921dc8b952f6f088a5df819ee625002dc999c6c377f2f49
+
+Sanitized raw output:
+HEAD=93e3f781a39e27052ecdbf154ad2ba3df3532096
+BRANCH=s10/replayable-kpi-corrections
+.......                                                                  [100%]
+7 passed in 2.30s
+
+The focused module ran once on the dirty tree and covered all 7 correction
+tests; no broad suite was run. The run used in-memory pandas frames and
+temporary synthetic CSV files. It proves correction reconciliation and
+malformed-record quarantine behavior only. It does not prove live durable
+worker execution, broker delivery, external artifact-store replay, or real
+PostgreSQL-backed worker integration.
+
+Patch separation before this evidence addition:
+- source: app/etl/pipeline.py, 53 insertions/3 deletions
+- test: tests/test_versioned_corrections.py, 68 insertions
+- evidence: docs/evidence/S10_RELEASE_GATE.txt, 112 insertions before this
+  closeout section
+
+Modified-file SHA-256 before this evidence addition:
+- app/etl/pipeline.py:
+  665996a1ff67bcfc04b927f8a92e76b984e151701e8263895b8f4a102ea2da12
+- tests/test_versioned_corrections.py:
+  4fa94bc66b1d6a0d56efaba17934827acea06cca7ef3100902af0fd7c4d0bc41
+- docs/evidence/S10_RELEASE_GATE.txt:
+  767deb09f7e4627a8bf16089f8be07f19746ab9e7a4ab8f7ab2717a02586037f
+
+S8 reviewer disposition (2027-01-02):
+Status: PASS for the synthetic excess-field quarantine invariant; dependency
+security/release status remains BLOCKED by the recorded Pillow advisory and
+absence of a tracked Python lockfile. HEAD:
+93e3f781a39e27052ecdbf154ad2ba3df3532096. The test/source hashes and exact
+6-test result are recorded above. No tests were rerun for this disposition.
+Next plan: keep unrelated parser/encoding failures fail-closed; if row-level
+quarantine for malformed quoting becomes required, define its raw-record
+representation first and add a separate synthetic regression before changing
+the parser policy. Do not guess a Pillow fix version; await a confirmed fix
+and separately approved lock/constraints work.
+
+S10 exact committed proof (2027-01-02):
+Candidate commit: 50c7a9d00765b1110447e06d8f9bb5ced657b0f8
+Raw exact-commit command:
+$ python3 -m pytest -q tests/test_versioned_corrections.py
+Result: 7 passed in 2.85s
+Raw log SHA-256:
+0089a394659dc5717851c14d8eaf85e5c08c32b2137420c18f24ab1b9d2e85de
+
+The committed proof is synthetic and local: in-memory pandas frames and
+temporary CSV files. It does not prove live durable-worker execution,
+broker replay, real PostgreSQL stage state, or external artifact-store
+reconciliation. Pillow/CVE and missing tracked Python lock remain release
+BLOCKED; passing correction tests do not conceal that gate.

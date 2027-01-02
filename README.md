@@ -576,6 +576,13 @@ def create_oee_trend_chart(df):
 **English:** Built as a portfolio project for AI Application Engineering — production-oriented practice (auth guard, deterministic gate, container deploy, attested image, test suite), built by a career-changer with no commercial AI engineering experience.  
 **Tiếng Việt:** Đây là dự án portfolio hướng ứng tuyển **AI Application Engineer** — thực hành theo hướng production (auth guard, deterministic gate, deploy container, image có attestation, test suite), do một người chuyển ngành và chưa có kinh nghiệm AI engineering thương mại.
 
+### S10 final candidate
+
+Candidate `50c7a9d00765b1110447e06d8f9bb5ced657b0f8` has exact committed
+proof of 7/7 focused correction tests. This is synthetic local replay only;
+the live durable worker and external artifact contract remain unverified.
+Release stays blocked by the Pillow advisory and absent tracked Python lock.
+
 ---
 
 ## 📄 License | Giấy Phép
